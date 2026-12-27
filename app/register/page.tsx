@@ -5,6 +5,9 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import AuthShell from "@/components/AuthShell";
+import { FormField } from "@/components/ui";
+import { Icon } from "@/components/Icons";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -15,9 +18,23 @@ export default function RegisterPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+  const [step, setStep] = useState(0);
+
+  const stepValid = [name.trim().length > 0, /^[^\s@]+@[^\s@]+$/.test(email), password.length >= 8];
+  const hints = ["Enter your full name.", "Enter a valid email address.", "Use at least 8 characters."];
+  const values = [name, email, password];
 
   async function handleRegister(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (!stepValid[step]) {
+      setMessage(hints[step]);
+      return;
+    }
+    if (step < 2) {
+      setMessage("");
+      setStep(step + 1);
+      return;
+    }
     setLoading(true);
     setMessage("");
 
@@ -46,78 +63,50 @@ export default function RegisterPage() {
     setLoading(false);
   }
 
+  const labels = ["Name", "Email", "Password"];
+  const fields = [
+    { label: "Full name", type: "text", autoComplete: "name", placeholder: "Enter your name", set: setName },
+    { label: "Email address", type: "email", autoComplete: "email", placeholder: "you@example.com", set: setEmail },
+    { label: "Password", type: "password", autoComplete: "new-password", placeholder: "At least 8 characters", set: setPassword },
+  ];
+  const field = fields[step];
+  const success = message.startsWith("Registration successful");
+
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[#070B16] px-5 py-12 text-white">
-      <div className="w-full max-w-md rounded-2xl border border-blue-400/20 bg-[#10182B] p-8 shadow-2xl shadow-blue-950/30">
-        <div className="mb-8 text-center">
-          <p className="text-sm font-semibold tracking-[0.35em] text-blue-400">
-            CIVICTRACK
-          </p>
-          <h1 className="mt-5 text-3xl font-bold">Create your account</h1>
-          <p className="mt-2 text-sm text-slate-400">
-            Your personal public-grievance follow-through workspace.
+    <AuthShell title="Create your account" subtitle="Your personal public-grievance follow-through workspace.">
+      <ol className="mb-6 grid grid-cols-3 gap-2" aria-label="Registration steps">
+        {labels.map((label, index) => (
+          <li key={label} aria-current={step === index ? "step" : undefined}>
+            <span className={`block h-1 rounded-full transition-colors ${index <= step ? "bg-[var(--ice)]" : "bg-white/10"}`} />
+            <span className={`mt-2 block text-xs ${index === step ? "font-semibold text-[var(--ice-soft)]" : "text-[var(--faint)]"}`}>{index + 1}. {label}</span>
+          </li>
+        ))}
+      </ol>
+
+      <form onSubmit={handleRegister} noValidate className="space-y-4">
+        <div key={step} className="enter">
+          <FormField label={field.label}>
+            <input autoFocus required type={field.type} autoComplete={field.autoComplete} value={values[step]} onChange={(e) => { field.set(e.target.value); setMessage(""); }} placeholder={field.placeholder} aria-describedby="step-hint" className="field" />
+          </FormField>
+          <p id="step-hint" className={`mt-2 flex items-center gap-2 text-xs ${stepValid[step] ? "text-[var(--resolved)]" : "text-[var(--faint)]"}`}>
+            {stepValid[step] && <Icon name="check" size={14} />}
+            {stepValid[step] ? "Looks good" : hints[step]}
           </p>
         </div>
 
-        <form onSubmit={handleRegister} className="space-y-5">
-          <div>
-            <label className="mb-2 block text-sm text-slate-300">Full name</label>
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Enter your name"
-              className="w-full rounded-xl border border-slate-700 bg-[#0A1020] px-4 py-3 outline-none transition focus:border-blue-400"
-            />
-          </div>
+        {message && <p role="alert" className="enter rounded-xl border border-[var(--line-strong)] bg-[var(--ice)]/10 p-3 text-sm text-[var(--ice-soft)]">{message}</p>}
 
-          <div>
-            <label className="mb-2 block text-sm text-slate-300">Email address</label>
-            <input
-              required
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="w-full rounded-xl border border-slate-700 bg-[#0A1020] px-4 py-3 outline-none transition focus:border-blue-400"
-            />
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm text-slate-300">Password</label>
-            <input
-              required
-              type="password"
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 8 characters"
-              className="w-full rounded-xl border border-slate-700 bg-[#0A1020] px-4 py-3 outline-none transition focus:border-blue-400"
-            />
-          </div>
-
-          {message && (
-            <p className="rounded-lg border border-blue-400/20 bg-blue-400/10 p-3 text-sm text-blue-200">
-              {message}
-            </p>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-xl bg-blue-600 py-3 font-semibold transition hover:bg-blue-500 disabled:opacity-50"
-          >
-            {loading ? "Creating account..." : "Create account"}
+        <div className="flex gap-3">
+          {step > 0 && <button type="button" className="btn min-h-[46px]" onClick={() => { setStep(step - 1); setMessage(""); }}>Back</button>}
+          <button type="submit" disabled={loading || success} className="btn btn-primary min-h-[46px] flex-1">
+            {step < 2 ? "Continue" : loading ? "Creating account..." : "Create account"}
           </button>
-        </form>
+        </div>
+      </form>
 
-        <p className="mt-6 text-center text-sm text-slate-400">
-          Already have an account?{" "}
-          <Link href="/login" className="font-semibold text-blue-400 hover:text-blue-300">
-            Sign in
-          </Link>
-        </p>
-      </div>
-    </main>
+      <p className="meta mt-6 text-center">
+        Already have an account? <Link href="/login" className="link">Sign in</Link>
+      </p>
+    </AuthShell>
   );
 }

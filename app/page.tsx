@@ -1,26 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-
-type ComplaintStatus = "Draft" | "Submitted" | "In Progress" | "Resolved";
-
-type Complaint = {
-  id: string;
-  title: string;
-  description: string;
-  department: string;
-  category: string;
-  reference: string;
-  officialUrl: string;
-  status: ComplaintStatus;
-  date: string;
-  followUp: string;
-  submissionStage: string;
-  submissionChannel: string;
-};
-
+import Particles from "@/components/Particles";
+import TeamCodex from "@/components/TeamCodex";
+import { Icon, type IconName } from "@/components/Icons";
+import { FormField, Modal, Skeleton } from "@/components/ui";
+import { formatDate, formatFileSize } from "@/components/format";
+import type { Complaint, ComplaintStatus, EvidenceItem, FollowUpItem, TimelineItem } from "@/components/types";
+import Overview from "@/components/views/Overview";
+import Complaints from "@/components/views/Complaints";
+import ComplaintDetail from "@/components/views/ComplaintDetail";
+import EvidenceVault from "@/components/views/EvidenceVault";
+import Planner from "@/components/views/Planner";
+import Timeline from "@/components/views/Timeline";
+import Reports from "@/components/views/Reports";
+import Guide from "@/components/views/Guide";
+import Profile from "@/components/views/Profile";
 
 type ComplaintRow = {
   id: string;
@@ -36,34 +33,6 @@ type ComplaintRow = {
   submission_channel?: string | null;
 };
 
-type FollowUpItem = {
-  id: string;
-  complaint_id: string;
-  due_date: string;
-  note: string | null;
-  is_completed: boolean;
-  created_at: string;
-};
-
-type TimelineItem = {
-  id: string;
-  complaint_id: string;
-  update_type: string;
-  description: string;
-  recorded_at: string;
-  created_at?: string;
-};
-
-type EvidenceItem = {
-  id: string;
-  complaint_id: string;
-  file_name: string;
-  file_path: string;
-  file_type: string | null;
-  file_size: number | null;
-  created_at: string;
-};
-
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
@@ -74,40 +43,16 @@ function escapeHtml(value: string) {
   })[character] ?? character);
 }
 
-function formatFileSize(bytes: number | null) {
-  if (!bytes) return "—";
-  return bytes < 1024 * 1024
-    ? `${(bytes / 1024).toFixed(0)} KB`
-    : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-const navigation = [
-  { label: "Overview", icon: "◫" },
-  { label: "My Complaints", icon: "▤" },
-  { label: "Evidence Vault", icon: "▧" },
-  { label: "Follow-up Planner", icon: "◷" },
-  { label: "Timeline & History", icon: "↗" },
-  { label: "Reports & Export", icon: "▥" },
-  { label: "Submission Guide", icon: "↗" },
-  { label: "Profile & Settings", icon: "⚙" },
+const navigation: { label: string; icon: IconName }[] = [
+  { label: "Overview", icon: "overview" },
+  { label: "My Complaints", icon: "complaint" },
+  { label: "Evidence Vault", icon: "vault" },
+  { label: "Follow-up Planner", icon: "planner" },
+  { label: "Timeline & History", icon: "timeline" },
+  { label: "Reports & Export", icon: "reports" },
+  { label: "Submission Guide", icon: "guide" },
+  { label: "Profile & Settings", icon: "profile" },
 ];
-
-const statuses: ComplaintStatus[] = [
-  "Draft",
-  "Submitted",
-  "In Progress",
-  "Resolved",
-];
-
-function formatDate(value: string | null) {
-  if (!value) return "Not provided";
-
-  return new Date(`${value}T00:00:00`).toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
-}
 
 function mapComplaint(row: ComplaintRow): Complaint {
   return {
@@ -128,11 +73,18 @@ function mapComplaint(row: ComplaintRow): Complaint {
 
 export default function Home() {
   const router = useRouter();
-  const supabase = createClient();
+  const [supabase] = useState(() => createClient());
 
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [activeNav, setActiveNav] = useState("Overview");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [activity, setActivity] = useState<{ id: number; message: string; time: string; read: boolean }[]>([]);
+  const [detailId, setDetailId] = useState("");
+  const [loaded, setLoaded] = useState({ timeline: false, evidence: false, followUps: false });
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const [confirmRequest, setConfirmRequest] = useState<{ message: string; resolve: (ok: boolean) => void } | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All");
   const [showForm, setShowForm] = useState(false);
@@ -180,9 +132,33 @@ export default function Home() {
   const [submissionRecordStage, setSubmissionRecordStage] = useState("Draft");
   const [savingSubmission, setSavingSubmission] = useState(false);
 
+  const noticeTimer = useRef(0);
   const showNotice = (message: string) => {
     setNotice(message);
-    window.setTimeout(() => setNotice(""), 3500);
+    setActivity((list) => [{ id: Date.now(), message, time: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), read: false }, ...list].slice(0, 10));
+    window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(""), 3500);
+  };
+
+  const askConfirm = (message: string) => new Promise<boolean>((resolve) => setConfirmRequest({ message, resolve }));
+  const answerConfirm = (ok: boolean) => {
+    confirmRequest?.resolve(ok);
+    setConfirmRequest(null);
+  };
+
+  // Smart sidebar: starts collapsed on narrower desktops and remembers your choice.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      let saved: string | null = null;
+      try { saved = localStorage.getItem("civictrack-sidebar"); } catch {}
+      setSidebarCollapsed(saved ? saved === "collapsed" : window.innerWidth < 1200);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const toggleSidebar = () => {
+    const next = !sidebarCollapsed;
+    setSidebarCollapsed(next);
+    try { localStorage.setItem("civictrack-sidebar", next ? "collapsed" : "open"); } catch {}
   };
 
   const loadComplaints = useCallback(async () => {
@@ -224,12 +200,52 @@ export default function Home() {
   }, [router, supabase]);
 
   useEffect(() => {
-  const timer = window.setTimeout(() => {
-    void loadComplaints();
-  }, 0);
+    const timer = window.setTimeout(() => {
+      void loadComplaints();
+      // Needed for the overview's recent activity and due reminders.
+      void loadTimeline();
+      void loadFollowUps();
+    }, 0);
 
-  return () => window.clearTimeout(timer);
-}, [loadComplaints]);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadComplaints]);
+
+  // Short-lived signed links for image thumbnails in the private bucket.
+  useEffect(() => {
+    const paths = evidence.filter((item) => item.file_type?.startsWith("image/")).map((item) => item.file_path);
+    if (activeNav !== "Evidence Vault" || paths.length === 0) return;
+    let cancelled = false;
+    void supabase.storage.from("complaint-evidence").createSignedUrls(paths, 300).then(({ data }) => {
+      if (cancelled || !data) return;
+            setPreviews(
+        Object.fromEntries(
+          data
+            .filter(
+              (entry): entry is typeof entry & {
+                path: string;
+                signedUrl: string;
+              } =>
+                typeof entry.path === "string" &&
+                typeof entry.signedUrl === "string"
+            )
+            .map((entry) => [entry.path, entry.signedUrl])
+        )
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNav, evidence, supabase]);
+
+  function retry() {
+    setError("");
+    void loadComplaints();
+    void loadTimeline();
+    void loadFollowUps();
+    void loadEvidence();
+  }
 
   const counts = {
     total: complaints.length,
@@ -362,6 +378,8 @@ export default function Home() {
       .select("*")
       .order("due_date", { ascending: true });
 
+    setLoaded((state) => ({ ...state, followUps: true }));
+
     if (followUpError) {
       setError(followUpError.message);
       return;
@@ -435,7 +453,7 @@ export default function Home() {
   }
 
   async function deleteFollowUp(item: FollowUpItem) {
-    if (!window.confirm("Delete this follow-up permanently?")) return;
+    if (!(await askConfirm("Delete this follow-up permanently?"))) return;
 
     const { error: deleteError } = await supabase
       .from("follow_ups")
@@ -451,9 +469,9 @@ export default function Home() {
     showNotice("Follow-up deleted.");
   }
 
-  function exportComplaintsCSV() {
+  function exportComplaintsCSV(list: Complaint[] = complaints) {
     const headers = ["Title", "Description", "Department", "Category", "Reference Number", "Status", "Submission Date", "Official URL"];
-    const rows = complaints.map((item) => [item.title, item.description, item.department, item.category, item.reference, item.status, item.date, item.officialUrl]);
+    const rows = list.map((item) => [item.title, item.description, item.department, item.category, item.reference, item.status, item.date, item.officialUrl]);
     const csvCell = (value: string) => `"${String(value ?? "").replace(/"/g, '""')}"`;
     const csv = [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
     const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
@@ -525,6 +543,8 @@ export default function Home() {
       .select("*")
       .order("recorded_at", { ascending: false });
 
+    setLoaded((state) => ({ ...state, timeline: true }));
+
     if (timelineError) {
       setError(timelineError.message);
       return;
@@ -575,7 +595,7 @@ export default function Home() {
   }
 
   async function deleteTimelineEntry(item: TimelineItem) {
-    if (!window.confirm("Delete this timeline entry?")) return;
+    if (!(await askConfirm("Delete this timeline entry?"))) return;
     const { error: deleteError } = await supabase
       .from("complaint_updates")
       .delete()
@@ -594,6 +614,8 @@ export default function Home() {
       .from("evidence")
       .select("*")
       .order("created_at", { ascending: false });
+
+    setLoaded((state) => ({ ...state, evidence: true }));
 
     if (evidenceError) {
       setError(evidenceError.message);
@@ -683,7 +705,7 @@ export default function Home() {
   }
 
   async function deleteEvidence(item: EvidenceItem) {
-    if (!window.confirm(`Delete "${item.file_name}" permanently?`)) return;
+    if (!(await askConfirm(`Delete "${item.file_name}" permanently?`))) return;
 
     const { error: storageError } = await supabase.storage
       .from("complaint-evidence")
@@ -843,1074 +865,269 @@ export default function Home() {
     router.refresh();
   }
 
+  // Read the clock only after loading, so prerendering stays deterministic (cacheComponents).
+  const today = loading ? "" : new Date().toISOString().slice(0, 10);
+  const dueItems = followUps.filter((item) => !item.is_completed && item.due_date <= today);
+  const detail = complaints.find((c) => c.id === detailId);
+  const titleOf = (id: string) => complaints.find((c) => c.id === id)?.title ?? "Complaint record";
+  const unread = dueItems.length + activity.filter((item) => !item.read).length;
+
+  function navigate(label: string) {
+    setActiveNav(label);
+    setMobileNavOpen(false);
+    setNotificationsOpen(false);
+    setDetailId("");
+    if (label === "Overview") { void loadTimeline(); void loadFollowUps(); }
+    if (label === "Evidence Vault") void loadEvidence();
+    if (label === "Follow-up Planner") void loadFollowUps();
+    if (label === "Timeline & History") void loadTimeline();
+    window.scrollTo({ top: 0 });
+  }
+
+  function openDetail(id: string) {
+    setDetailId(id);
+    setNotificationsOpen(false);
+    void loadTimeline();
+    void loadEvidence();
+    void loadFollowUps();
+  }
+
+  const errorBanner = error && (
+    <div role="alert" className="glass enter mb-5 flex flex-wrap items-center gap-3 p-4 text-sm text-[var(--danger)]">
+      <Icon name="alert" />
+      <span className="min-w-0 flex-1 break-words">{error}</span>
+      <button type="button" className="btn btn-sm" onClick={retry}>Reload data</button>
+      <button type="button" className="btn btn-sm btn-icon" onClick={() => setError("")} aria-label="Dismiss error"><Icon name="close" size={14} /></button>
+    </div>
+  );
+
   return (
-    <main className="min-h-screen bg-[#080d18] text-slate-100">
-      <div className="flex min-h-screen">
-        <aside className="hidden w-[250px] shrink-0 flex-col border-r border-white/[0.07] bg-[#0c1322] px-5 py-7 lg:flex">
-          <div className="mb-12 flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-500 text-xl font-black text-white shadow-lg shadow-blue-500/25">
-              C
+    <main className="relative min-h-screen">
+      <a href="#content" className="btn btn-primary sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[99]">Skip to content</a>
+      <Particles />
+      <div className="relative z-10 flex min-h-screen">
+        <aside data-collapsed={sidebarCollapsed} className="sidebar">
+          <div className="stack-collapsed mb-8 flex items-center gap-3">
+            <div className="brand-mark">C</div>
+            <div className="hide-collapsed min-w-0 flex-1">
+              <p className="text-base font-bold tracking-[0.13em]">CIVICTRACK</p>
+              <p className="whitespace-nowrap text-[8px] tracking-[0.04em] text-[var(--faint)]">FROM COMPLAINT TO CLOSURE</p>
             </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-[0.13em]">
-                CIVICTRACK
-              </h1>
-              <p className="text-[10px] tracking-[0.18em] text-slate-500">
-                FROM COMPLAINT TO CLOSURE
-              </p>
-            </div>
+            <button type="button" className="btn btn-sm btn-icon !w-7 !min-h-7" onClick={toggleSidebar} aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!sidebarCollapsed}>
+              <Icon name={sidebarCollapsed ? "chevronRight" : "chevronLeft"} size={14} />
+            </button>
           </div>
 
-          <p className="mb-4 px-3 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-600">
-            Workspace
-          </p>
-
-          <nav className="space-y-1">
+          <nav aria-label="Workspace" className="space-y-1">
             {navigation.map((item) => (
-              <button
-                key={item.label}
-                onClick={() => {
-                  setActiveNav(item.label);
-                  if (item.label === "Evidence Vault") void loadEvidence();
-                  if (item.label === "Follow-up Planner") void loadFollowUps();
-                  if (item.label === "Timeline & History") void loadTimeline();
-                }}
-                className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition ${
-                  activeNav === item.label
-                    ? "bg-blue-500/15 font-semibold text-blue-400"
-                    : "text-slate-400 hover:bg-white/[0.04] hover:text-white"
-                }`}
-              >
-                <span className="w-5 text-center text-lg">{item.icon}</span>
-                {item.label}
-                {item.label === "My Complaints" && (
-                  <span className="ml-auto rounded-md bg-white/[0.07] px-2 py-0.5 text-xs">
-                    {counts.total}
-                  </span>
-                )}
+              <button type="button" key={item.label} className="nav-item" aria-current={activeNav === item.label ? "page" : undefined} aria-label={item.label} title={sidebarCollapsed ? item.label : undefined} onClick={() => navigate(item.label)}>
+                <Icon name={item.icon} />
+                <span className="hide-collapsed">{item.label}</span>
+                {item.label === "My Complaints" && <span className="hide-collapsed ml-auto rounded-full bg-white/10 px-2 text-xs tabular-nums">{counts.total}</span>}
               </button>
             ))}
           </nav>
 
-          <div className="mt-auto rounded-2xl border border-blue-400/15 bg-blue-500/[0.07] p-4">
-            <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-blue-500/15 text-lg text-blue-400">
-              ✦
-            </div>
-            <p className="text-sm font-semibold">Stay informed</p>
-            <p className="mt-1 text-xs leading-5 text-slate-400">
-              Keep your evidence and follow-ups organized in one place.
-            </p>
-          </div>
-
-          <div className="mt-6 flex items-center gap-3 border-t border-white/[0.07] pt-5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-700 font-semibold">
-              {userName.charAt(0).toUpperCase()}
-            </div>
-            <div className="min-w-0 flex-1">
+          <div className="stack-collapsed mt-auto flex items-center gap-3 border-t border-white/10 pt-4">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 font-semibold">{userName.charAt(0).toUpperCase()}</div>
+            <div className="hide-collapsed min-w-0 flex-1">
               <p className="truncate text-sm font-medium">{userName}</p>
-              <p className="truncate text-xs text-slate-500">{userEmail}</p>
+              <p className="truncate text-xs text-[var(--faint)]">{userEmail}</p>
             </div>
-            <button
-              onClick={signOut}
-              title="Sign out"
-              className="rounded-lg px-2 py-2 text-xs text-slate-400 hover:bg-white/5 hover:text-white"
-            >
-              ↗
-            </button>
+            <button type="button" className="btn btn-sm btn-icon" onClick={signOut} aria-label="Sign out" title="Sign out"><Icon name="signout" /></button>
           </div>
         </aside>
 
-        <section className="min-w-0 flex-1">
-          <header className="sticky top-0 z-30 flex min-h-[68px] items-center justify-between gap-3 border-b border-white/[0.07] bg-[#080d18]/95 px-4 py-3 backdrop-blur-xl sm:px-5 md:h-[76px] md:px-9">
-            <div className="flex min-w-0 items-center gap-3">
-              <button type="button" onClick={() => setMobileNavOpen((open) => !open)} aria-label={mobileNavOpen ? "Close navigation" : "Open navigation"} aria-expanded={mobileNavOpen} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-lg text-slate-200 lg:hidden">
-                {mobileNavOpen ? "✕" : "☰"}
-              </button>
-              <div className="min-w-0">
-              <p className="text-xs text-slate-500">
-                Workspace / {activeNav}
-              </p>
-              <h2 className="mt-1 truncate text-sm font-semibold md:text-base">
-                {activeNav}
-              </h2>
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-              <span className="hidden rounded-full border border-emerald-400/20 bg-emerald-400/[0.08] px-3 py-1.5 text-[10px] font-semibold tracking-wide text-emerald-300 sm:inline-flex">
-                PRIVATE WORKSPACE
-              </span>
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-500/20 text-sm font-bold text-blue-300">
-                {userName.charAt(0).toUpperCase()}
-              </div>
-            </div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="topbar">
+            <button type="button" className="btn btn-icon lg:!hidden" onClick={() => { setMobileNavOpen((open) => !open); setNotificationsOpen(false); }} aria-label={mobileNavOpen ? "Close navigation" : "Open navigation"} aria-expanded={mobileNavOpen}>
+              <Icon name={mobileNavOpen ? "close" : "menu"} />
+            </button>
+            <p className="min-w-0 flex-1 truncate text-sm font-semibold md:flex-none">{activeNav}</p>
+            <form role="search" className="search ml-auto hidden w-full max-w-sm md:block" onSubmit={(e) => { e.preventDefault(); navigate("My Complaints"); }}>
+              <Icon name="search" />
+              <input type="search" className="field" aria-label="Search all complaints" placeholder="Search complaints" value={search} onChange={(e) => { setSearch(e.target.value); if (e.target.value && activeNav !== "My Complaints") setActiveNav("My Complaints"); }} />
+            </form>
+            <button type="button" className="btn btn-icon relative ml-auto md:ml-0" aria-label={`Notifications${unread ? `, ${unread} unread` : ""}`} aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((open) => !open); setMobileNavOpen(false); setActivity((list) => list.map((item) => ({ ...item, read: true }))); }}>
+              <Icon name="bell" />
+              {unread > 0 && <span className="absolute -right-1.5 -top-1.5 min-w-5 rounded-full bg-[var(--ice)] px-1 text-[10px] font-bold leading-5 text-[#06192a]">{unread}</span>}
+            </button>
           </header>
+
+          {notificationsOpen && (
+            <section className="glass enter fixed right-3 top-[76px] z-50 max-h-[70dvh] w-[min(360px,calc(100vw-24px))] overflow-y-auto !bg-[var(--glass-strong)] p-4" aria-label="Notification centre">
+              <div className="flex items-center justify-between">
+                <h2 className="panel-title">Notifications</h2>
+                <button type="button" className="btn btn-sm btn-icon" onClick={() => setNotificationsOpen(false)} aria-label="Close notifications"><Icon name="close" size={14} /></button>
+              </div>
+              {dueItems.map((item) => (
+                <button type="button" key={item.id} onClick={() => navigate("Follow-up Planner")} className="mt-2 flex w-full gap-3 rounded-xl border border-white/10 p-3 text-left hover:bg-white/[0.06]">
+                  <Icon name="alert" className="text-[var(--progress)]" />
+                  <span className="min-w-0"><span className="block text-sm">{item.due_date < today ? "Follow-up overdue" : "Follow-up due today"}</span><span className="meta block truncate">{titleOf(item.complaint_id)}</span></span>
+                </button>
+              ))}
+              {activity.map((item) => (
+                <p key={item.id} className="mt-2 flex gap-3 rounded-xl border border-white/10 p-3 text-sm">
+                  <Icon name="check" className="text-[var(--resolved)]" />
+                  <span className="min-w-0">{item.message}<span className="fine block">{item.time}</span></span>
+                </p>
+              ))}
+              {dueItems.length === 0 && activity.length === 0 && <p className="meta mt-3">You’re all caught up.</p>}
+            </section>
+          )}
 
           {mobileNavOpen && (
             <>
-              <button type="button" aria-label="Close navigation overlay" onClick={() => setMobileNavOpen(false)} className="fixed inset-0 z-20 bg-black/60 lg:hidden" />
-              <nav aria-label="Mobile workspace navigation" className="fixed left-0 right-0 top-[68px] z-30 grid max-h-[calc(100vh-68px)] grid-cols-2 gap-2 overflow-y-auto border-b border-white/10 bg-[#0c1322] p-3 shadow-2xl sm:grid-cols-3 lg:hidden">
-                {navigation.map((item) => (
-                  <button key={item.label} type="button" onClick={() => {
-                    setActiveNav(item.label);
-                    setMobileNavOpen(false);
-                    if (item.label === "Evidence Vault") void loadEvidence();
-                    if (item.label === "Follow-up Planner") void loadFollowUps();
-                    if (item.label === "Timeline & History") void loadTimeline();
-                  }} className={`flex min-h-12 items-center gap-2 rounded-xl px-3 py-3 text-left text-xs font-medium ${activeNav === item.label ? "bg-blue-500/15 text-blue-300" : "text-slate-300 hover:bg-white/[0.05]"}`}>
-                    <span className="w-5 shrink-0 text-center text-base">{item.icon}</span>
-                    <span className="min-w-0">{item.label}</span>
-                    {item.label === "My Complaints" && <span className="ml-auto rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[10px]">{counts.total}</span>}
-                  </button>
-                ))}
-                <div className="col-span-2 flex items-center justify-between border-t border-white/[0.07] px-2 pt-3 sm:col-span-3">
-                  <div className="min-w-0"><p className="truncate text-xs font-semibold">{userName}</p><p className="truncate text-[10px] text-slate-500">{userEmail}</p></div>
-                  <button type="button" onClick={() => void signOut()} className="rounded-lg border border-red-400/20 px-3 py-2 text-xs text-red-300">Sign out</button>
+              <button type="button" aria-label="Close navigation overlay" onClick={() => setMobileNavOpen(false)} className="fixed inset-0 top-[68px] z-40 bg-black/60 lg:hidden" />
+              <nav aria-label="All sections" className="glass menu-sheet enter lg:hidden">
+                <div className="grid gap-1 sm:grid-cols-2">
+                  {navigation.map((item) => (
+                    <button key={item.label} type="button" className="nav-item" aria-current={activeNav === item.label ? "page" : undefined} onClick={() => navigate(item.label)}>
+                      <Icon name={item.icon} />{item.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-3 border-t border-white/10 px-2 pt-3">
+                  <div className="min-w-0"><p className="truncate text-xs font-semibold">{userName}</p><p className="fine truncate">{userEmail}</p></div>
+                  <button type="button" onClick={() => void signOut()} className="btn btn-sm btn-danger">Sign out</button>
                 </div>
               </nav>
             </>
           )}
 
-          <div className="mx-auto max-w-[1500px] min-w-0 p-4 sm:p-5 md:p-9">
-            {error && (
-              <div className="mb-5 rounded-xl border border-red-400/20 bg-red-400/10 px-4 py-3 text-sm text-red-300">
-                {error}
-                <button
-                  onClick={() => setError("")}
-                  className="float-right ml-3"
-                  aria-label="Dismiss error"
-                >
-                  ✕
-                </button>
-              </div>
-            )}
+          <div id="content" className="mx-auto w-full max-w-[1400px] flex-1 p-4 md:p-8">
+            {errorBanner}
 
             {loading ? (
-              <div className="flex min-h-[400px] items-center justify-center">
-                <div className="text-center">
-                  <div className="mx-auto mb-4 h-9 w-9 animate-spin rounded-full border-2 border-blue-400/20 border-t-blue-400" />
-                  <p className="text-sm text-slate-400">
-                    Loading your private workspace...
-                  </p>
-                </div>
+              <div className="space-y-5">
+                <Skeleton rows={1} height={220} />
+                <div className="grid gap-4 sm:grid-cols-2"><Skeleton rows={2} height={96} /><Skeleton rows={2} height={96} /></div>
+                <p className="meta text-center">Loading your private workspace...</p>
               </div>
             ) : activeNav === "Overview" ? (
-              <>
-                <div className="mb-8 flex flex-col justify-between gap-5 md:flex-row md:items-end">
-                  <div>
-                    <p className="mb-2 text-sm text-blue-400">
-                      YOUR PERSONAL GRIEVANCE WORKSPACE
-                    </p>
-                    <h1 className="text-3xl font-bold tracking-tight md:text-4xl">
-                      Welcome, {userName}
-                      <span className="text-blue-400">.</span>
-                    </h1>
-                    <p className="mt-2 text-sm text-slate-400">
-                      Keep track of every complaint, response and next step.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setShowForm(true)}
-                    className="rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-500/20 transition hover:bg-blue-400"
-                  >
-                    + Record a complaint
-                  </button>
-                </div>
-
-                <div className="mb-7 grid grid-cols-2 gap-3 xl:grid-cols-4">
-                  {[
-                    {
-                      label: "Total complaints",
-                      value: counts.total,
-                      icon: "▤",
-                      color: "text-blue-400",
-                      note: "All recorded cases",
-                    },
-                    {
-                      label: "Open cases",
-                      value: counts.open,
-                      icon: "◷",
-                      color: "text-amber-400",
-                      note: "Awaiting closure",
-                    },
-                    {
-                      label: "In progress",
-                      value: counts.progress,
-                      icon: "↗",
-                      color: "text-violet-400",
-                      note: "Currently being tracked",
-                    },
-                    {
-                      label: "Resolved",
-                      value: counts.resolved,
-                      icon: "✓",
-                      color: "text-emerald-400",
-                      note: "Marked resolved by you",
-                    },
-                  ].map((stat) => (
-                    <div
-                      key={stat.label}
-                      className="rounded-2xl border border-white/[0.07] bg-[#101a2b] p-4 md:p-5"
-                    >
-                      <div className="flex items-center justify-between">
-                        <p className="text-xs text-slate-400">{stat.label}</p>
-                        <span className={`text-xl ${stat.color}`}>
-                          {stat.icon}
-                        </span>
-                      </div>
-                      <p className="mt-4 text-3xl font-bold tabular-nums">
-                        {stat.value.toString().padStart(2, "0")}
-                      </p>
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        {stat.note}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="mb-7 grid gap-5 xl:grid-cols-[1.7fr_1fr]">
-                  <div className="rounded-2xl border border-white/[0.07] bg-[#101a2b] p-5 md:p-6">
-                    <div className="mb-5 flex items-center justify-between">
-                      <div>
-                        <h3 className="font-semibold">Complaint overview</h3>
-                        <p className="mt-1 text-xs text-slate-500">
-                          Your recorded case distribution
-                        </p>
-                      </div>
-                      <span className="rounded-lg bg-white/[0.05] px-3 py-1.5 text-xs text-slate-400">
-                        All time
-                      </span>
-                    </div>
-
-                    <div className="space-y-5">
-                      {[
-                        {
-                          label: "Draft / Submitted",
-                          value: complaints.filter(
-                            (c) =>
-                              c.status === "Draft" ||
-                              c.status === "Submitted"
-                          ).length,
-                          color: "bg-blue-400",
-                        },
-                        {
-                          label: "In Progress",
-                          value: counts.progress,
-                          color: "bg-violet-400",
-                        },
-                        {
-                          label: "Resolved",
-                          value: counts.resolved,
-                          color: "bg-emerald-400",
-                        },
-                      ].map((item) => (
-                        <div key={item.label}>
-                          <div className="mb-2 flex justify-between text-xs">
-                            <span className="text-slate-300">
-                              {item.label}
-                            </span>
-                            <span className="text-slate-400">
-                              {item.value}
-                            </span>
-                          </div>
-                          <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]">
-                            <div
-                              className={`h-full rounded-full ${item.color}`}
-                              style={{
-                                width: `${
-                                  counts.total
-                                    ? (item.value / counts.total) * 100
-                                    : 0
-                                }%`,
-                              }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    <p className="mt-5 text-[10px] text-slate-600">
-                      Counts are calculated from your saved database records.
-                    </p>
-                  </div>
-
-                  <div className="rounded-2xl border border-blue-400/15 bg-gradient-to-br from-blue-500/[0.13] to-[#101a2b] p-5 md:p-6">
-                    <div className="mb-4 flex items-center justify-between">
-                      <h3 className="font-semibold">Next steps</h3>
-                      <span className="text-xl text-blue-400">✦</span>
-                    </div>
-                    <p className="text-sm leading-6 text-slate-300">
-                      A clear follow-up plan helps you stay organized.
-                    </p>
-                    <div className="mt-5 space-y-3">
-                      {complaints
-                        .filter((c) => c.status !== "Resolved")
-                        .slice(0, 3)
-                        .map((c) => (
-                          <div
-                            key={c.id}
-                            className="rounded-xl border border-white/[0.07] bg-black/15 p-3"
-                          >
-                            <p className="text-xs font-medium">{c.title}</p>
-                            <p className="mt-1 text-[11px] text-blue-300">
-                              {c.reference}
-                            </p>
-                          </div>
-                        ))}
-                      {complaints.filter((c) => c.status !== "Resolved")
-                        .length === 0 && (
-                        <p className="text-xs text-slate-500">
-                          No open cases. Your workspace is clear.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rounded-2xl border border-white/[0.07] bg-[#101a2b]">
-                  <div className="flex flex-col justify-between gap-4 border-b border-white/[0.07] p-5 md:flex-row md:items-center md:px-6">
-                    <div>
-                      <h3 className="font-semibold">Recent complaints</h3>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Your saved grievance records
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => setActiveNav("My Complaints")}
-                      className="text-left text-xs font-semibold text-blue-400 hover:text-blue-300"
-                    >
-                      View all complaints →
-                    </button>
-                  </div>
-
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[700px] text-left text-sm">
-                      <thead className="bg-white/[0.02] text-[10px] uppercase tracking-wider text-slate-500">
-                        <tr>
-                          <th className="px-6 py-4 font-medium">Complaint</th>
-                          <th className="px-4 py-4 font-medium">Reference</th>
-                          <th className="px-4 py-4 font-medium">Date</th>
-                          <th className="px-4 py-4 font-medium">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {complaints.slice(0, 5).map((c) => (
-                          <tr
-                            key={c.id}
-                            className="border-t border-white/[0.05] hover:bg-white/[0.02]"
-                          >
-                            <td className="px-6 py-4">
-                              <p className="font-medium text-slate-200">
-                                {c.title}
-                              </p>
-                              <p className="mt-1 text-xs text-slate-500">
-                                {c.department}
-                              </p>
-                            </td>
-                            <td className="px-4 py-4 text-xs text-slate-400">
-                              {c.reference}
-                            </td>
-                            <td className="px-4 py-4 text-xs text-slate-400">
-                              {formatDate(c.date)}
-                            </td>
-                            <td className="px-4 py-4">
-                              <Status status={c.status} />
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {complaints.length === 0 && (
-                      <div className="p-10 text-center">
-                        <p className="font-medium text-slate-300">
-                          Your workspace is ready.
-                        </p>
-                        <p className="mt-2 text-sm text-slate-500">
-                          Record your first complaint to get started.
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
-                  <p className="border-t border-white/[0.05] px-6 py-3 text-[10px] text-slate-600">
-                    Records and statuses are user-entered. CivicTrack does not
-                    independently verify government complaint status.
-                  </p>
-                </div>
-              </>
+              <Overview userName={userName} complaints={complaints} timelineItems={timelineItems} timelineReady={loaded.timeline} dueCount={dueItems.length} onRecord={() => setShowForm(true)} onOpen={openDetail} onNavigate={navigate} onFilterStatus={(status) => { setFilter(status); setSearch(""); navigate("My Complaints"); }} />
             ) : (
-              <div>
-                <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-                  <div>
-                    <p className="mb-2 text-xs font-semibold tracking-wider text-blue-400">
-                      CIVICTRACK WORKSPACE
-                    </p>
-                    <h1 className="text-3xl font-bold">{activeNav}</h1>
-                    <p className="mt-2 text-sm text-slate-400">
-                      Manage and organize your personal grievance records.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setShowForm(true)}
-                    className="rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-400"
-                  >
-                    + Record a complaint
-                  </button>
+              <>
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                  <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">{activeNav}</h1>
+                  <button type="button" onClick={() => setShowForm(true)} className="btn btn-primary max-sm:!hidden"><Icon name="plus" />Record a complaint</button>
                 </div>
 
                 {activeNav === "My Complaints" ? (
-                  <div className="rounded-2xl border border-white/[0.07] bg-[#101a2b]">
-                    <div className="flex flex-col gap-3 border-b border-white/[0.07] p-5 md:flex-row">
-                      <input
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Search title, department or reference..."
-                        className="min-w-0 flex-1 rounded-xl border border-white/10 bg-[#0b1220] px-4 py-3 text-sm outline-none focus:border-blue-400"
-                      />
-                      <select
-                        value={filter}
-                        onChange={(e) => setFilter(e.target.value)}
-                        className="rounded-xl border border-white/10 bg-[#0b1220] px-4 py-3 text-sm text-slate-300 outline-none"
-                      >
-                        <option>All</option>
-                        {statuses.map((status) => (
-                          <option key={status}>{status}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="divide-y divide-white/[0.06]">
-                      {filteredComplaints.map((c) => (
-                        <div
-                          key={c.id}
-                          className="flex flex-col justify-between gap-4 p-5 md:flex-row md:items-center"
-                        >
-                          <div className="min-w-0">
-                            <p className="font-semibold">{c.title}</p>
-                            <p className="mt-1 text-xs text-slate-500">
-                              {c.department} · {c.category}
-                            </p>
-                            <p className="mt-2 text-xs text-slate-400">
-                              Ref: {c.reference} · Recorded {formatDate(c.date)}
-                            </p>
-                            {c.description && (
-                              <p className="mt-2 text-xs text-slate-500">
-                                {c.description}
-                              </p>
-                            )}
-                            {c.officialUrl && (
-                              <a
-                                href={c.officialUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="mt-2 inline-block text-xs text-blue-400 hover:text-blue-300"
-                              >
-                                Open official link ↗
-                              </a>
-                            )}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-3">
-                            <Status status={c.status} />
-                            <select
-                              value={c.status}
-                              onChange={(e) =>
-                                updateStatus(
-                                  c.id,
-                                  e.target.value as ComplaintStatus
-                                )
-                              }
-                              className="rounded-lg border border-white/10 bg-[#0b1220] px-3 py-2 text-xs outline-none"
-                              aria-label={`Update status for ${c.title}`}
-                            >
-                              {statuses.map((status) => (
-                                <option key={status}>{status}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      ))}
-
-                      {filteredComplaints.length === 0 && (
-                        <p className="p-8 text-center text-sm text-slate-500">
-                          No matching complaints found.
-                        </p>
-                      )}
-                    </div>
-                  </div>
+                  <Complaints complaints={complaints} visible={filteredComplaints} search={search} setSearch={setSearch} filter={filter} setFilter={setFilter} onOpen={openDetail} onStatus={updateStatus} onRecord={() => setShowForm(true)} />
                 ) : activeNav === "Evidence Vault" ? (
-                  <div className="space-y-5">
-                    <div className="rounded-2xl border border-blue-400/15 bg-gradient-to-br from-blue-500/[0.10] to-[#101a2b] p-5 md:p-6">
-                      <h3 className="text-lg font-semibold">Secure evidence storage</h3>
-                      <p className="mt-1 text-sm text-slate-400">
-                        Keep photos and documents attached to your complaint records. Files remain private and are opened through temporary secure links.
-                      </p>
-                      <div className="mt-5 grid gap-3 md:grid-cols-[1fr_auto]">
-                        <select
-                          value={selectedComplaintId}
-                          onChange={(e) => setSelectedComplaintId(e.target.value)}
-                          className="form-input"
-                        >
-                          <option value="">Select a complaint</option>
-                          {complaints.map((c) => (
-                            <option key={c.id} value={c.id}>{c.title}</option>
-                          ))}
-                        </select>
-                        <label className={`inline-flex cursor-pointer items-center justify-center rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-400 ${uploading ? "pointer-events-none opacity-60" : ""}`}>
-                          {uploading ? "Uploading..." : "＋ Upload evidence"}
-                          <input
-                            type="file"
-                            accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
-                            className="sr-only"
-                            disabled={uploading || complaints.length === 0}
-                            onChange={uploadEvidence}
-                          />
-                        </label>
-                      </div>
-                      <p className="mt-3 text-[11px] text-slate-500">Accepted: JPG, PNG, WebP, PDF · Maximum 10 MB per file.</p>
-                    </div>
-
-                    <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-[#101a2b]">
-                      <div className="flex items-center justify-between border-b border-white/[0.07] p-5">
-                        <div>
-                          <h3 className="font-semibold">Your evidence files</h3>
-                          <p className="mt-1 text-xs text-slate-500">{evidence.length} file(s) stored privately</p>
-                        </div>
-                        <button onClick={loadEvidence} className="text-xs font-semibold text-blue-400 hover:text-blue-300">Refresh</button>
-                      </div>
-                      <div className="divide-y divide-white/[0.06]">
-                        {evidence.map((item) => {
-                          const complaint = complaints.find((c) => c.id === item.complaint_id);
-                          return (
-                            <div key={item.id} className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
-                              <div className="flex min-w-0 items-center gap-3">
-                                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-500/10 text-lg text-blue-300">
-                                  {item.file_type === "application/pdf" ? "PDF" : "▧"}
-                                </div>
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-medium">{item.file_name}</p>
-                                  <p className="mt-1 truncate text-xs text-slate-500">{complaint?.title ?? "Complaint"} · {formatFileSize(item.file_size)} · {formatDate(item.created_at?.slice(0, 10) ?? null)}</p>
-                                </div>
-                              </div>
-                              <div className="flex shrink-0 gap-2">
-                                <button onClick={() => openEvidence(item)} className="rounded-lg border border-blue-400/20 px-3 py-2 text-xs font-semibold text-blue-300 hover:bg-blue-400/10">Open / Download</button>
-                                <button onClick={() => deleteEvidence(item)} className="rounded-lg border border-red-400/20 px-3 py-2 text-xs text-red-300 hover:bg-red-400/10">Delete</button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                        {evidence.length === 0 && (
-                          <div className="p-10 text-center">
-                            <p className="font-medium text-slate-300">No evidence uploaded yet</p>
-                            <p className="mt-2 text-sm text-slate-500">Select a complaint and upload a supporting photo or document.</p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                  <EvidenceVault complaints={complaints} evidence={evidence} ready={loaded.evidence} previews={previews} selectedComplaintId={selectedComplaintId} setSelectedComplaintId={setSelectedComplaintId} uploading={uploading} onUpload={uploadEvidence} onOpen={openEvidence} onDelete={deleteEvidence} onRefresh={loadEvidence} />
                 ) : activeNav === "Follow-up Planner" ? (
-                  <div className="space-y-5">
-                    <div className="grid gap-3 sm:grid-cols-3">
-                      {[
-                        { label: "Active", value: followUps.filter((item) => !item.is_completed).length, tone: "text-blue-300" },
-                        { label: "Overdue", value: followUps.filter((item) => !item.is_completed && item.due_date < new Date().toISOString().slice(0, 10)).length, tone: "text-red-300" },
-                        { label: "Completed", value: followUps.filter((item) => item.is_completed).length, tone: "text-emerald-300" },
-                      ].map((stat) => (
-                        <div key={stat.label} className="rounded-2xl border border-white/[0.07] bg-[#101a2b] p-5">
-                          <p className="text-xs text-slate-400">{stat.label} follow-ups</p>
-                          <p className={`mt-3 text-3xl font-bold ${stat.tone}`}>{stat.value.toString().padStart(2, "0")}</p>
-                        </div>
-                      ))}
-                    </div>
-
-                    <form onSubmit={addFollowUp} className="rounded-2xl border border-blue-400/15 bg-gradient-to-br from-blue-500/[0.10] to-[#101a2b] p-5 md:p-6">
-                      <div className="mb-5">
-                        <h3 className="text-lg font-semibold">{editingFollowUpId ? "Edit follow-up" : "Schedule a follow-up"}</h3>
-                        <p className="mt-1 text-sm text-slate-400">Set a personal reminder date for a complaint you are tracking.</p>
-                      </div>
-                      <div className="grid gap-3 md:grid-cols-2">
-                        <select required value={followUpComplaintId} onChange={(e) => setFollowUpComplaintId(e.target.value)} className="form-input">
-                          <option value="">Choose a complaint</option>
-                          {complaints.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
-                        </select>
-                        <input required type="date" min={new Date().toISOString().slice(0, 10)} value={followUpDueDate} onChange={(e) => setFollowUpDueDate(e.target.value)} className="form-input" aria-label="Follow-up due date" />
-                        <textarea value={followUpNote} onChange={(e) => setFollowUpNote(e.target.value)} rows={2} maxLength={1000} placeholder="Add a note (e.g. Call the department or check for a reply)..." className="form-input resize-y md:col-span-2" />
-                      </div>
-                      <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <p className="text-[11px] text-slate-500">These are in-app tracking reminders. No email or push notification is sent.</p>
-                        <div className="flex gap-2">
-                          {editingFollowUpId && <button type="button" onClick={() => { setEditingFollowUpId(null); setFollowUpNote(""); setFollowUpDueDate(""); }} className="rounded-xl border border-white/10 px-4 py-3 text-sm text-slate-300 hover:bg-white/5">Cancel edit</button>}
-                          <button type="submit" disabled={savingFollowUp || complaints.length === 0} className="rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50">
-                            {savingFollowUp ? "Saving..." : editingFollowUpId ? "Save changes" : "+ Add follow-up"}
-                          </button>
-                        </div>
-                      </div>
-                      {complaints.length === 0 && <p className="mt-3 text-xs text-amber-300">Record a complaint before scheduling a follow-up.</p>}
-                    </form>
-
-                    <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-[#101a2b]">
-                      <div className="flex flex-col gap-3 border-b border-white/[0.07] p-5 sm:flex-row sm:items-center sm:justify-between">
-                        <div>
-                          <h3 className="font-semibold">Your follow-up schedule</h3>
-                          <p className="mt-1 text-xs text-slate-500">Sorted by due date · manually managed by you</p>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {["Active", "Overdue", "Completed", "All"].map((value) => (
-                            <button key={value} type="button" onClick={() => setFollowUpFilter(value)} className={`rounded-lg px-3 py-2 text-xs font-medium ${followUpFilter === value ? "bg-blue-500/20 text-blue-300" : "bg-white/[0.04] text-slate-400 hover:bg-white/[0.08]"}`}>{value}</button>
-                          ))}
-                          <button type="button" onClick={loadFollowUps} className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-300 hover:bg-white/[0.05]">Refresh</button>
-                        </div>
-                      </div>
-                      <div className="divide-y divide-white/[0.06]">
-                        {followUps.filter((item) => {
-                          const overdue = !item.is_completed && item.due_date < new Date().toISOString().slice(0, 10);
-                          if (followUpFilter === "Active") return !item.is_completed;
-                          if (followUpFilter === "Overdue") return overdue;
-                          if (followUpFilter === "Completed") return item.is_completed;
-                          return true;
-                        }).map((item) => {
-                          const linkedComplaint = complaints.find((c) => c.id === item.complaint_id);
-                          const overdue = !item.is_completed && item.due_date < new Date().toISOString().slice(0, 10);
-                          return (
-                            <div key={item.id} className="flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
-                              <div className="flex min-w-0 items-start gap-3">
-                                <div className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${item.is_completed ? "bg-emerald-400/10 text-emerald-300" : overdue ? "bg-red-400/10 text-red-300" : "bg-blue-400/10 text-blue-300"}`}>{item.is_completed ? "✓" : overdue ? "!" : "◷"}</div>
-                                <div className="min-w-0">
-                                  <p className={`font-semibold ${item.is_completed ? "text-slate-400 line-through" : "text-slate-100"}`}>{linkedComplaint?.title ?? "Complaint record"}</p>
-                                  <p className="mt-1 text-xs text-slate-400">Due {formatDate(item.due_date)} · {linkedComplaint?.department ?? "Department not available"}</p>
-                                  {item.note && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-400">{item.note}</p>}
-                                  <span className={`mt-2 inline-flex rounded-full border px-2.5 py-1 text-[10px] font-semibold ${item.is_completed ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-300" : overdue ? "border-red-400/20 bg-red-400/10 text-red-300" : "border-blue-400/20 bg-blue-400/10 text-blue-300"}`}>{item.is_completed ? "Completed" : overdue ? "Overdue" : "Upcoming"}</span>
-                                </div>
-                              </div>
-                              <div className="flex shrink-0 flex-wrap gap-2">
-                                <button type="button" onClick={() => { setEditingFollowUpId(item.id); setFollowUpComplaintId(item.complaint_id); setFollowUpDueDate(item.due_date); setFollowUpNote(item.note ?? ""); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="rounded-lg border border-blue-400/20 px-3 py-2 text-xs font-semibold text-blue-300 hover:bg-blue-400/10">Edit</button>
-                                <button type="button" onClick={() => void toggleFollowUp(item)} className="rounded-lg border border-emerald-400/20 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-400/10">{item.is_completed ? "Reopen" : "Mark complete"}</button>
-                                <button type="button" onClick={() => void deleteFollowUp(item)} className="rounded-lg border border-red-400/20 px-3 py-2 text-xs text-red-300 hover:bg-red-400/10">Delete</button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                        {followUps.filter((item) => {
-                          const overdue = !item.is_completed && item.due_date < new Date().toISOString().slice(0, 10);
-                          if (followUpFilter === "Active") return !item.is_completed;
-                          if (followUpFilter === "Overdue") return overdue;
-                          if (followUpFilter === "Completed") return item.is_completed;
-                          return true;
-                        }).length === 0 && (
-                          <div className="p-10 text-center">
-                            <p className="font-medium text-slate-300">No {followUpFilter.toLowerCase()} follow-ups</p>
-                            <p className="mt-2 text-sm text-slate-500">Schedule a follow-up above to keep your next action organized.</p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                  <Planner complaints={complaints} followUps={followUps} ready={loaded.followUps} filter={followUpFilter} setFilter={setFollowUpFilter} editingId={editingFollowUpId} complaintId={followUpComplaintId} setComplaintId={setFollowUpComplaintId} dueDate={followUpDueDate} setDueDate={setFollowUpDueDate} note={followUpNote} setNote={setFollowUpNote} saving={savingFollowUp} onSubmit={addFollowUp}
+                    onEdit={(item) => { setEditingFollowUpId(item.id); setFollowUpComplaintId(item.complaint_id); setFollowUpDueDate(item.due_date); setFollowUpNote(item.note ?? ""); }}
+                    onCancelEdit={() => { setEditingFollowUpId(null); setFollowUpNote(""); setFollowUpDueDate(""); }}
+                    onToggle={(item) => void toggleFollowUp(item)} onDelete={(item) => void deleteFollowUp(item)} onRefresh={loadFollowUps} />
                 ) : activeNav === "Timeline & History" ? (
-                  <div className="space-y-5">
-                    <div className="rounded-2xl border border-blue-400/15 bg-gradient-to-br from-blue-500/[0.10] to-[#101a2b] p-5 md:p-6">
-                      <h3 className="text-lg font-semibold">Record a case update</h3>
-                      <p className="mt-1 text-sm text-slate-400">Add submissions, authority replies, status notes and other events to your personal case history.</p>
-                      <form onSubmit={addTimelineEntry} className="mt-5 space-y-3">
-                        <div className="grid gap-3 md:grid-cols-2">
-                          <select required value={timelineFormComplaintId} onChange={(e) => setTimelineFormComplaintId(e.target.value)} className="form-input">
-                            <option value="">Choose a complaint</option>
-                            {complaints.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
-                          </select>
-                          <select value={timelineType} onChange={(e) => setTimelineType(e.target.value)} className="form-input" aria-label="Timeline event type">
-                            <option>Personal note</option>
-                            <option>Submission</option>
-                            <option>Authority reply</option>
-                            <option>Status update</option>
-                            <option>Follow-up</option>
-                            <option>Resolution</option>
-                          </select>
-                          <input required type="datetime-local" value={timelineRecordedAt} onChange={(e) => setTimelineRecordedAt(e.target.value)} className="form-input md:col-span-2" aria-label="Event date and time" />
-                          <textarea required value={timelineDescription} onChange={(e) => setTimelineDescription(e.target.value)} rows={3} maxLength={3000} placeholder="Describe what happened. For example: Received a reply stating that the issue is under review..." className="form-input resize-y md:col-span-2" />
-                        </div>
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <p className="text-[11px] text-slate-500">Entries are manually recorded by you; CivicTrack does not verify authority communications.</p>
-                          <button type="submit" disabled={savingTimeline || complaints.length === 0} className="rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50">{savingTimeline ? "Saving..." : "+ Add timeline entry"}</button>
-                        </div>
-                        {complaints.length === 0 && <p className="text-xs text-amber-300">Record a complaint before adding timeline events.</p>}
-                      </form>
-                    </div>
-
-                    <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-[#101a2b]">
-                      <div className="flex flex-col gap-3 border-b border-white/[0.07] p-5 sm:flex-row sm:items-center sm:justify-between">
-                        <div>
-                          <h3 className="font-semibold">Case activity history</h3>
-                          <p className="mt-1 text-xs text-slate-500">Newest events first · includes recorded status changes</p>
-                        </div>
-                        <div className="flex gap-2">
-                          <select value={timelineComplaintId} onChange={(e) => setTimelineComplaintId(e.target.value)} className="form-input max-w-[230px]">
-                            <option value="All">All complaints</option>
-                            {complaints.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
-                          </select>
-                          <button type="button" onClick={() => void loadTimeline()} className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-300 hover:bg-white/[0.05]">Refresh</button>
-                        </div>
-                      </div>
-                      <div className="divide-y divide-white/[0.06]">
-                        {timelineItems.filter((item) => timelineComplaintId === "All" || item.complaint_id === timelineComplaintId).map((item) => {
-                          const linkedComplaint = complaints.find((complaint) => complaint.id === item.complaint_id);
-                          return (
-                            <div key={item.id} className="flex flex-col gap-3 p-5 sm:flex-row sm:items-start sm:justify-between">
-                              <div className="flex min-w-0 gap-3">
-                                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/10 text-blue-300">↗</div>
-                                <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <p className="text-sm font-semibold text-slate-100">{item.update_type}</p>
-                                    <span className="rounded-full border border-blue-400/20 bg-blue-400/10 px-2 py-0.5 text-[10px] text-blue-300">{linkedComplaint?.title ?? "Complaint record"}</span>
-                                  </div>
-                                  <p className="mt-1 text-xs text-slate-500">{new Date(item.recorded_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}</p>
-                                  <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-300">{item.description}</p>
-                                </div>
-                              </div>
-                              <button type="button" onClick={() => void deleteTimelineEntry(item)} className="self-start rounded-lg border border-red-400/20 px-3 py-2 text-xs text-red-300 hover:bg-red-400/10">Delete</button>
-                            </div>
-                          );
-                        })}
-                        {timelineItems.filter((item) => timelineComplaintId === "All" || item.complaint_id === timelineComplaintId).length === 0 && (
-                          <div className="p-10 text-center">
-                            <p className="font-medium text-slate-300">No timeline entries yet</p>
-                            <p className="mt-2 text-sm text-slate-500">Add an update above to build a chronological record of this complaint journey.</p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                  <Timeline complaints={complaints} items={timelineItems} ready={loaded.timeline} filterId={timelineComplaintId} setFilterId={setTimelineComplaintId} formComplaintId={timelineFormComplaintId} setFormComplaintId={setTimelineFormComplaintId} type={timelineType} setType={setTimelineType} description={timelineDescription} setDescription={setTimelineDescription} recordedAt={timelineRecordedAt} setRecordedAt={setTimelineRecordedAt} saving={savingTimeline} onSubmit={addTimelineEntry} onDelete={(item) => void deleteTimelineEntry(item)} onRefresh={() => void loadTimeline()} />
                 ) : activeNav === "Submission Guide" ? (
-                  <div className="space-y-5">
-                    <div className="rounded-2xl border border-blue-400/15 bg-gradient-to-br from-blue-500/[0.12] to-[#101a2b] p-5 md:p-6">
-                      <p className="text-xs font-semibold tracking-[0.18em] text-blue-300">CITIZEN-LED OFFICIAL SUBMISSION</p>
-                      <h3 className="mt-2 text-xl font-semibold">Prepare here. Submit through the official channel.</h3>
-                      <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-300">CivicTrack stores your draft and prepares a printable complaint document. You must open the relevant official website or visit the authority and submit it yourself. After submitting, return here and record the date and acknowledgement/reference number.</p>
-                      <div className="mt-5 grid gap-3 md:grid-cols-3">
-                        <div className="rounded-xl border border-white/10 bg-black/15 p-4"><p className="text-xs font-semibold text-blue-300">01 · PREPARE</p><p className="mt-2 text-sm text-slate-300">Create your complaint record and print its document.</p></div>
-                        <div className="rounded-xl border border-white/10 bg-black/15 p-4"><p className="text-xs font-semibold text-blue-300">02 · SUBMIT EXTERNALLY</p><p className="mt-2 text-sm text-slate-300">Use the official portal, email or in-person channel.</p></div>
-                        <div className="rounded-xl border border-white/10 bg-black/15 p-4"><p className="text-xs font-semibold text-blue-300">03 · RECORD & TRACK</p><p className="mt-2 text-sm text-slate-300">Save your reference number and manually track replies.</p></div>
-                      </div>
-                    </div>
-
-                    <div className="rounded-2xl border border-white/[0.07] bg-[#101a2b] p-5 md:p-6">
-                      <h3 className="font-semibold">Prepare a complaint document</h3>
-                      <p className="mt-1 text-xs text-slate-500">Choose a saved case to generate a print-ready representation. Review it and add your personal details before submission.</p>
-                      <div className="mt-4 divide-y divide-white/[0.06]">
-                        {complaints.map((item) => (
-                          <div key={item.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-                            <div className="min-w-0"><p className="text-sm font-semibold">{item.title}</p><p className="mt-1 text-xs text-slate-500">{item.department} · {item.submissionStage}</p></div>
-                            <div className="flex flex-wrap gap-2">
-                              <button type="button" onClick={() => prepareComplaintDocument(item)} className="rounded-lg bg-blue-500 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-400">Prepare / Print PDF</button>
-                              {item.officialUrl && <a href={item.officialUrl} target="_blank" rel="noopener noreferrer" className="rounded-lg border border-blue-400/25 px-4 py-2.5 text-xs font-semibold text-blue-300 hover:bg-blue-400/10">Open official channel ↗</a>}
-                            </div>
-                          </div>
-                        ))}
-                        {complaints.length === 0 && <p className="py-8 text-center text-sm text-slate-500">Record a complaint first to prepare its document.</p>}
-                      </div>
-                    </div>
-
-                    <form onSubmit={saveSubmissionRecord} className="rounded-2xl border border-white/[0.07] bg-[#101a2b] p-5 md:p-6">
-                      <h3 className="font-semibold">Record your external submission</h3>
-                      <p className="mt-1 text-xs leading-5 text-slate-500">Only change this after you have actually submitted the complaint outside CivicTrack. These details are not verified by CivicTrack.</p>
-                      <div className="mt-4 grid gap-3 md:grid-cols-2">
-                        <select required value={submissionRecordId} onChange={(e) => selectSubmissionComplaint(e.target.value)} className="form-input md:col-span-2">
-                          <option value="">Choose a complaint</option>
-                          {complaints.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
-                        </select>
-                        <select value={submissionRecordStage} onChange={(e) => setSubmissionRecordStage(e.target.value)} className="form-input" aria-label="Submission stage">
-                          <option>Draft</option><option>Prepared</option><option>Submitted externally</option><option>Acknowledged</option>
-                        </select>
-                        <input type="date" value={submissionRecordDate} onChange={(e) => setSubmissionRecordDate(e.target.value)} className="form-input" aria-label="External submission date" />
-                        <input value={submissionRecordReference} onChange={(e) => setSubmissionRecordReference(e.target.value)} maxLength={150} placeholder="Official acknowledgement / reference number" className="form-input" />
-                        <input value={submissionRecordChannel} onChange={(e) => setSubmissionRecordChannel(e.target.value)} maxLength={250} placeholder="Channel used (portal, email, office, etc.)" className="form-input" />
-                      </div>
-                      <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <p className="text-[11px] text-slate-500">Do not mark as submitted unless you have completed the external submission.</p>
-                        <button type="submit" disabled={savingSubmission || !submissionRecordId} className="rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-400 disabled:opacity-50">{savingSubmission ? "Saving..." : "Save submission record"}</button>
-                      </div>
-                    </form>
-                    <p className="rounded-xl border border-amber-400/15 bg-amber-400/[0.05] p-4 text-xs leading-5 text-amber-200/80">Important: CivicTrack is not a government portal. It does not send complaints, access government accounts, or automatically verify submission, acknowledgement or status. Official links must be checked by you. Direct government API submission may be added only if a department provides an authorized integration.</p>
-                  </div>
+                  <Guide complaints={complaints} onPrepare={prepareComplaintDocument} recordId={submissionRecordId} onSelect={selectSubmissionComplaint} stage={submissionRecordStage} setStage={setSubmissionRecordStage} date={submissionRecordDate} setDate={setSubmissionRecordDate} reference={submissionRecordReference} setReference={setSubmissionRecordReference} channel={submissionRecordChannel} setChannel={setSubmissionRecordChannel} saving={savingSubmission} onSave={saveSubmissionRecord} />
                 ) : activeNav === "Profile & Settings" ? (
-                  <div className="grid gap-5 xl:grid-cols-2">
-                    <section className="rounded-2xl border border-white/[0.07] bg-[#101a2b] p-5 md:p-6">
-                      <p className="text-xs font-semibold tracking-[0.18em] text-blue-300">PERSONAL PROFILE</p>
-                      <h3 className="mt-2 text-xl font-semibold">Your account details</h3>
-                      <p className="mt-1 text-sm text-slate-400">Manage the name and date format shown in your private workspace.</p>
-                      <form onSubmit={saveProfile} className="mt-6 space-y-4">
-                        <FormField label="Display name">
-                          <input value={profileName} onChange={(e) => setProfileName(e.target.value)} maxLength={80} required className="form-input" placeholder="Your name" />
-                        </FormField>
-                        <FormField label="Email address">
-                          <input value={userEmail} readOnly disabled className="form-input cursor-not-allowed opacity-60" />
-                        </FormField>
-                        <FormField label="Date format">
-                            <select value={profileDateFormat} onChange={(e) => setProfileDateFormat(e.target.value)} className="form-input">
-                              <option>DD/MM/YYYY</option><option>MM/DD/YYYY</option><option>YYYY-MM-DD</option>
-                            </select>
-                        </FormField>
-                        <button type="submit" disabled={savingProfile} className="rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-400 disabled:opacity-50">{savingProfile ? "Saving..." : "Save profile"}</button>
-                      </form>
-                    </section>
-                    <div className="space-y-5">
-                      <section className="rounded-2xl border border-white/[0.07] bg-[#101a2b] p-5 md:p-6">
-                        <p className="text-xs font-semibold tracking-[0.18em] text-blue-300">ACCOUNT SECURITY</p>
-                        <h3 className="mt-2 text-xl font-semibold">Change password</h3>
-                        <p className="mt-1 text-sm text-slate-400">Use at least 8 characters. Your password is handled securely by Supabase Auth.</p>
-                        <form onSubmit={changePassword} className="mt-5 space-y-4">
-                          <FormField label="New password">
-                            <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} minLength={8} autoComplete="new-password" required className="form-input" placeholder="At least 8 characters" />
-                          </FormField>
-                          <FormField label="Confirm new password">
-                            <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} minLength={8} autoComplete="new-password" required className="form-input" placeholder="Re-enter new password" />
-                          </FormField>
-                          <button type="submit" disabled={savingPassword} className="rounded-xl border border-blue-400/30 px-5 py-3 text-sm font-semibold text-blue-300 hover:bg-blue-400/10 disabled:opacity-50">{savingPassword ? "Updating..." : "Update password"}</button>
-                        </form>
-                      </section>
-                      <section className="rounded-2xl border border-white/[0.07] bg-[#101a2b] p-5 md:p-6">
-                        <p className="text-xs font-semibold tracking-[0.18em] text-emerald-300">PRIVATE WORKSPACE</p>
-                        <h3 className="mt-2 text-lg font-semibold">Account session</h3>
-                        <p className="mt-2 text-sm leading-6 text-slate-400">Your complaint records and evidence are associated with your signed-in account and protected by Supabase access policies.</p>
-                        <button type="button" onClick={() => void signOut()} className="mt-4 rounded-xl border border-red-400/25 px-5 py-3 text-sm font-semibold text-red-300 hover:bg-red-400/10">Sign out of CivicTrack</button>
-                      </section>
-                    </div>
-                  </div>
-                ) : activeNav === "Reports & Export" ? (
-                  <div className="space-y-5">
-                    <div className="rounded-2xl border border-blue-400/15 bg-gradient-to-br from-blue-500/[0.10] to-[#101a2b] p-5 md:p-6">
-                      <p className="text-xs font-semibold tracking-[0.18em] text-blue-300">PERSONAL DATA EXPORT</p>
-                      <h3 className="mt-2 text-xl font-semibold">Your records, ready when you need them.</h3>
-                      <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Download your complaint register as CSV, or prepare a printable case summary containing the selected complaint, its timeline, evidence register and follow-up plan.</p>
-                      <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-                        <button type="button" onClick={exportComplaintsCSV} disabled={complaints.length === 0} className="rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50">↓ Export complaints CSV</button>
-                        <span className="self-center text-xs text-slate-500">{complaints.length} complaint record(s) available</span>
-                      </div>
-                    </div>
-                    <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-[#101a2b]">
-                      <div className="border-b border-white/[0.07] p-5"><h3 className="font-semibold">Individual case summaries</h3><p className="mt-1 text-xs text-slate-500">Choose a case to open its print-ready report. In the print dialog, select “Save as PDF”.</p></div>
-                      <div className="divide-y divide-white/[0.06]">
-                        {complaints.map((item) => (
-                          <div key={item.id} className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
-                            <div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-100">{item.title}</p><p className="mt-1 text-xs text-slate-500">{item.department} · {item.category} · {item.status}</p></div>
-                            <button type="button" onClick={() => void exportComplaintPDF(item)} className="shrink-0 rounded-lg border border-blue-400/25 px-4 py-2.5 text-xs font-semibold text-blue-300 hover:bg-blue-400/10">Generate PDF summary ↗</button>
-                          </div>
-                        ))}
-                        {complaints.length === 0 && <div className="p-10 text-center text-sm text-slate-500">Create a complaint record before exporting reports.</div>}
-                      </div>
-                    </div>
-                    <p className="text-xs leading-5 text-slate-500">Privacy: exports are generated from the records available to your signed-in account under Supabase access policies. PDF summaries list evidence filenames and metadata; they do not include the private file contents. CivicTrack does not independently verify complaint status or authority communications.</p>
-                  </div>
+                  <Profile userName={userName} userEmail={userEmail} profileName={profileName} setProfileName={setProfileName} dateFormat={profileDateFormat} setDateFormat={setProfileDateFormat} savingProfile={savingProfile} onSaveProfile={saveProfile} newPassword={newPassword} setNewPassword={setNewPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} savingPassword={savingPassword} onChangePassword={changePassword} onSignOut={() => void signOut()} />
                 ) : (
-                  <div className="rounded-2xl border border-white/[0.07] bg-[#101a2b] p-8">
-                    <div className="mx-auto max-w-lg text-center">
-                      <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-500/10 text-2xl text-blue-400">
-                        {navigation.find((n) => n.label === activeNav)?.icon}
-                      </div>
-                      <h3 className="text-lg font-semibold">{activeNav}</h3>
-                      <p className="mt-2 text-sm leading-6 text-slate-400">
-                        This workspace section will be connected to your
-                        complaint records in the next implementation step.
-                      </p>
-                    </div>
-                  </div>
+                  <Reports complaints={complaints} onExportCSV={exportComplaintsCSV} onExportPDF={(item) => void exportComplaintPDF(item)} />
                 )}
-              </div>
+              </>
             )}
           </div>
-        </section>
+
+          <footer className="mx-auto w-full max-w-[1400px] px-4 pb-40 pt-4 md:px-8 lg:pb-20">
+            <div className="flex flex-col gap-3 border-t border-white/10 pt-5 md:flex-row md:items-center md:justify-between">
+              <p className="meta"><strong className="tracking-[0.13em] text-[var(--white)]">CIVICTRACK</strong> · From complaint to closure · v0.1.0</p>
+              <nav aria-label="Footer" className="flex flex-wrap gap-4">
+                {["Overview", "Submission Guide", "Reports & Export", "Profile & Settings"].map((label) => (
+                  <button type="button" key={label} className="link !font-medium" onClick={() => navigate(label)}>{label}</button>
+                ))}
+              </nav>
+            </div>
+            <p className="fine mt-3">Complaint statuses are manually recorded and are not independently verified by government authorities.</p>
+          </footer>
+        </div>
       </div>
 
-      {notice && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-xl border border-emerald-400/20 bg-[#10251f] px-5 py-4 text-sm text-emerald-300 shadow-2xl">
-          ✓ {notice}
-        </div>
+      <nav aria-label="Quick navigation" className="glass bottom-nav lg:!hidden">
+        {([["Overview", "Home", "overview"], ["My Complaints", "Cases", "complaint"]] as const).map(([label, short, icon]) => (
+          <button type="button" key={label} aria-current={activeNav === label ? "page" : undefined} onClick={() => navigate(label)}><Icon name={icon} size={20} />{short}</button>
+        ))}
+        <button type="button" className="add" onClick={() => setShowForm(true)} aria-label="Record a complaint"><Icon name="plus" size={20} />Record</button>
+        <button type="button" aria-current={activeNav === "Follow-up Planner" ? "page" : undefined} onClick={() => navigate("Follow-up Planner")}><Icon name="planner" size={20} />Planner</button>
+        <button type="button" aria-expanded={mobileNavOpen} onClick={() => { setMobileNavOpen((open) => !open); setNotificationsOpen(false); }}><Icon name="menu" size={20} />More</button>
+      </nav>
+
+      <TeamCodex />
+
+      {detail && (
+        <ComplaintDetail complaint={detail} timeline={timelineItems.filter((item) => item.complaint_id === detail.id)} timelineReady={loaded.timeline} evidence={evidence.filter((item) => item.complaint_id === detail.id)} evidenceReady={loaded.evidence} followUps={followUps.filter((item) => item.complaint_id === detail.id)} error={error} onClose={() => setDetailId("")} onStatus={updateStatus} onOpenEvidence={openEvidence} onExport={(item) => void exportComplaintPDF(item)} onPrepare={prepareComplaintDocument}
+          onGo={(label) => {
+            if (label === "Evidence Vault") setSelectedComplaintId(detail.id);
+            if (label === "Follow-up Planner") setFollowUpComplaintId(detail.id);
+            if (label === "Timeline & History") { setTimelineFormComplaintId(detail.id); setTimelineComplaintId(detail.id); }
+            navigate(label);
+          }} />
       )}
+
+      <div className="toast-region" role="status" aria-live="polite">
+        {notice && <div className="glass toast"><Icon name="check" className="text-[var(--resolved)]" />{notice}</div>}
+      </div>
 
       {showForm && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-black/75 p-4 backdrop-blur-sm">
-          <div className="my-auto w-full max-w-xl rounded-2xl border border-white/10 bg-[#101a2b] p-6 shadow-2xl md:p-8">
-            <div className="mb-6 flex items-start justify-between">
-              <div>
-                <p className="text-xs font-semibold tracking-wider text-blue-400">
-                  NEW CASE RECORD
-                </p>
-                <h2 className="mt-2 text-xl font-bold">
-                  Record a complaint
-                </h2>
-                <p className="mt-1 text-xs text-slate-400">
-                  Enter details to organize your personal record.
-                </p>
-              </div>
-              <button
-                onClick={() => setShowForm(false)}
-                className="rounded-lg px-3 py-2 text-slate-400 hover:bg-white/5"
-                aria-label="Close form"
-              >
-                ✕
-              </button>
+        <Modal label="Record a complaint" onClose={() => setShowForm(false)}>
+          <div className="mb-5 flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-semibold">Record a complaint</h2>
+              <p className="panel-sub">Enter details to organize your personal record.</p>
             </div>
-
-            <form onSubmit={addComplaint} className="space-y-4">
-              <FormField label="Complaint title">
-                <input
-                  required
-                  maxLength={150}
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Damaged road near my area"
-                  className="form-input"
-                />
-              </FormField>
-
-              <FormField label="Description (optional)">
-                <textarea
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  rows={3}
-                  maxLength={3000}
-                  placeholder="Describe the issue..."
-                  className="form-input resize-y"
-                />
-              </FormField>
-
-              <FormField label="Department / authority">
-                <input
-                  required
-                  maxLength={150}
-                  value={department}
-                  onChange={(e) => setDepartment(e.target.value)}
-                  placeholder="e.g. Municipal Corporation"
-                  className="form-input"
-                />
-              </FormField>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <FormField label="Category">
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="form-input"
-                  >
-                    <option>Other</option>
-                    <option>Roads</option>
-                    <option>Water Supply</option>
-                    <option>Sanitation</option>
-                    <option>Infrastructure</option>
-                    <option>Electricity</option>
-                    <option>Public Safety</option>
-                  </select>
-                </FormField>
-
-                <FormField label="Reference number (if already submitted externally)">
-                  <input
-                    value={reference}
-                    onChange={(e) => setReference(e.target.value)}
-                    maxLength={100}
-                    placeholder="Enter reference number"
-                    className="form-input"
-                  />
-                </FormField>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <FormField label="External submission date (if already submitted)">
-                  <input
-                    type="date"
-                    value={submissionDate}
-                    onChange={(e) => setSubmissionDate(e.target.value)}
-                    className="form-input"
-                  />
-                </FormField>
-
-                <FormField label="Official submission channel URL (optional)">
-                  <input
-                    type="url"
-                    value={officialUrl}
-                    onChange={(e) => setOfficialUrl(e.target.value)}
-                    placeholder="https://..."
-                    className="form-input"
-                  />
-                </FormField>
-              </div>
-
-              <div className="flex flex-col-reverse gap-3 pt-3 sm:flex-row sm:justify-end">
-                <button
-                  type="button"
-                  onClick={() => setShowForm(false)}
-                  className="rounded-xl border border-white/10 px-5 py-3 text-sm text-slate-300 hover:bg-white/5"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="rounded-xl bg-blue-500 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {saving ? "Saving..." : "Save complaint"}
-                </button>
-              </div>
-            </form>
+            <button type="button" onClick={() => setShowForm(false)} className="btn btn-sm btn-icon" aria-label="Close form"><Icon name="close" size={14} /></button>
           </div>
-        </div>
+          {error && <p role="alert" className="mb-4 text-sm text-[var(--danger)]">{error}</p>}
+          <form onSubmit={addComplaint} className="space-y-4">
+            <FormField label="Complaint title">
+              <input required maxLength={150} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Damaged road near my area" className="field" />
+            </FormField>
+            <FormField label="Description (optional)">
+              <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={3000} placeholder="Describe the issue" className="field resize-y" />
+            </FormField>
+            <FormField label="Department / authority">
+              <input required maxLength={150} value={department} onChange={(e) => setDepartment(e.target.value)} placeholder="e.g. Municipal Corporation" className="field" />
+            </FormField>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField label="Category">
+                <select value={category} onChange={(e) => setCategory(e.target.value)} className="field">
+                  <option>Other</option><option>Roads</option><option>Water Supply</option><option>Sanitation</option><option>Infrastructure</option><option>Electricity</option><option>Public Safety</option>
+                </select>
+              </FormField>
+              <FormField label="Reference number (if already submitted)">
+                <input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={100} className="field" />
+              </FormField>
+              <FormField label="Submission date (if already submitted)">
+                <input type="date" value={submissionDate} onChange={(e) => setSubmissionDate(e.target.value)} className="field" />
+              </FormField>
+              <FormField label="Official channel URL (optional)">
+                <input type="url" value={officialUrl} onChange={(e) => setOfficialUrl(e.target.value)} placeholder="https://..." className="field" />
+              </FormField>
+            </div>
+            <div className="flex flex-col-reverse gap-3 pt-2 sm:flex-row sm:justify-end">
+              <button type="button" onClick={() => setShowForm(false)} className="btn">Cancel</button>
+              <button type="submit" disabled={saving} className="btn btn-primary">{saving ? "Saving..." : "Save complaint"}</button>
+            </div>
+          </form>
+        </Modal>
       )}
 
-      <style jsx global>{`
-        html, body {
-          max-width: 100%;
-          overflow-x: hidden;
-        }
-        button, input, select, textarea {
-          touch-action: manipulation;
-        }
-        .form-input {
-          width: 100%;
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 10px;
-          background: #0b1220;
-          padding: 12px 14px;
-          color: #e2e8f0;
-          font-size: 13px;
-          outline: none;
-        }
-        .form-input:focus {
-          border-color: #60a5fa;
-          box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.12);
-        }
-        .form-input::placeholder {
-          color: #64748b;
-        }
-      `}</style>
+      {confirmRequest && (
+        <Modal label="Confirm deletion" onClose={() => answerConfirm(false)}>
+          <h2 className="text-lg font-semibold">{confirmRequest.message}</h2>
+          <p className="panel-sub">This cannot be undone.</p>
+          <div className="mt-5 flex justify-end gap-3">
+            <button type="button" className="btn" onClick={() => answerConfirm(false)}>Cancel</button>
+<button type="button" className="btn btn-primary" onClick={() => answerConfirm(true)}>Delete</button>
+          </div>
+        </Modal>
+      )}
     </main>
-  );
-}
-
-function Status({ status }: { status: ComplaintStatus }) {
-  const styles: Record<ComplaintStatus, string> = {
-    Draft: "bg-slate-400/10 text-slate-300 border-slate-400/20",
-    Submitted: "bg-blue-400/10 text-blue-300 border-blue-400/20",
-    "In Progress": "bg-violet-400/10 text-violet-300 border-violet-400/20",
-    Resolved: "bg-emerald-400/10 text-emerald-300 border-emerald-400/20",
-  };
-
-  return (
-    <span
-      className={`inline-flex whitespace-nowrap rounded-full border px-3 py-1 text-[10px] font-semibold ${styles[status]}`}
-    >
-      {status}
-    </span>
-  );
-}
-
-function FormField({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <label className="block space-y-2">
-      <span className="text-xs font-medium text-slate-300">{label}</span>
-      {children}
-    </label>
   );
 }
