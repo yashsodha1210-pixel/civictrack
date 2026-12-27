@@ -212,7 +212,7 @@ export default function Home() {
 
   // Short-lived signed links for image thumbnails in the private bucket.
   useEffect(() => {
-    const paths = evidence.filter((item) => item.file_type?.startsWith("image/")).map((item) => item.file_path);
+    const paths = [...new Set(evidence.filter((item) => item.file_type?.startsWith("image/")).map((item) => item.file_path))];
     if (activeNav !== "Evidence Vault" || paths.length === 0) return;
     let cancelled = false;
     void supabase.storage.from("complaint-evidence").createSignedUrls(paths, 300).then(({ data }) => {
@@ -620,7 +620,13 @@ export default function Home() {
       setError(evidenceError.message);
       return;
     }
-    setEvidence((data ?? []) as EvidenceItem[]);
+    // Guard the vault UI against duplicate metadata rows pointing to the
+    // same stored object. The storage path is unique per uploaded file.
+    const uniqueByPath = new Map<string, EvidenceItem>();
+    for (const row of (data ?? []) as EvidenceItem[]) {
+      if (!uniqueByPath.has(row.file_path)) uniqueByPath.set(row.file_path, row);
+    }
+    setEvidence([...uniqueByPath.values()]);
   }
 
   async function uploadEvidence(e: React.ChangeEvent<HTMLInputElement>) {
@@ -692,15 +698,35 @@ export default function Home() {
   }
 
   async function openEvidence(item: EvidenceItem) {
-    const { data, error: signedError } = await supabase.storage
-      .from("complaint-evidence")
-      .createSignedUrl(item.file_path, 60);
-
-    if (signedError || !data?.signedUrl) {
-      setError(signedError?.message ?? "Could not create a secure file link.");
+    // Open a blank tab synchronously so browser popup blockers do not block it
+    // after the authenticated server request completes.
+    const newTab = window.open("about:blank", "_blank");
+    if (!newTab) {
+      setError("Allow pop-ups for CivicTrack to open evidence files.");
       return;
     }
-    window.open(data.signedUrl, "_blank", "noopener,noreferrer");
+    newTab.opener = null;
+
+    try {
+      // Only send the evidence record ID. The server verifies the signed-in
+      // user and complaint ownership before generating a 60-second URL.
+      const response = await fetch(`/api/evidence/${encodeURIComponent(item.id)}/signed-url`, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      const result = (await response.json()) as { signedUrl?: string; error?: string };
+
+      if (!response.ok || !result.signedUrl) {
+        newTab.close();
+        setError(result.error ?? "Could not create a secure file link.");
+        return;
+      }
+      newTab.location.replace(result.signedUrl);
+    } catch {
+      newTab.close();
+      setError("Could not open the evidence file. Please try again.");
+    }
   }
 
   async function deleteEvidence(item: EvidenceItem) {
