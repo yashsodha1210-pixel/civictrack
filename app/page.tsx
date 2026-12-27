@@ -78,7 +78,8 @@ export default function Home() {
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [activeNav, setActiveNav] = useState("Overview");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
+  const [sidebarHovered, setSidebarHovered] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [activity, setActivity] = useState<{ id: number; message: string; time: string; read: boolean }[]>([]);
   const [detailId, setDetailId] = useState("");
@@ -146,20 +147,18 @@ export default function Home() {
     setConfirmRequest(null);
   };
 
-  // Smart sidebar: starts collapsed on narrower desktops and remembers your choice.
+  // Desktop sidebar expands automatically on hover; no toggle button is required.
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      let saved: string | null = null;
-      try { saved = localStorage.getItem("civictrack-sidebar"); } catch {}
-      setSidebarCollapsed(saved ? saved === "collapsed" : window.innerWidth < 1200);
-    }, 0);
-    return () => window.clearTimeout(timer);
+    const collapseForDesktop = () => {
+      if (window.matchMedia("(min-width: 1024px)").matches) {
+        setSidebarCollapsed(true);
+        setSidebarHovered(false);
+      }
+    };
+    collapseForDesktop();
+    window.addEventListener("resize", collapseForDesktop);
+    return () => window.removeEventListener("resize", collapseForDesktop);
   }, []);
-  const toggleSidebar = () => {
-    const next = !sidebarCollapsed;
-    setSidebarCollapsed(next);
-    try { localStorage.setItem("civictrack-sidebar", next ? "collapsed" : "open"); } catch {}
-  };
 
   const loadComplaints = useCallback(async () => {
   const {
@@ -906,16 +905,15 @@ export default function Home() {
       <a href="#content" className="btn btn-primary sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[99]">Skip to content</a>
       <Particles />
       <div className="relative z-10 flex min-h-screen">
-        <aside data-collapsed={sidebarCollapsed} className="sidebar">
-          <div className="stack-collapsed mb-8 flex items-center gap-3">
-            <div className="brand-mark">C</div>
-            <div className="hide-collapsed min-w-0 flex-1">
-              <p className="text-base font-bold tracking-[0.13em]">CIVICTRACK</p>
-              <p className="whitespace-nowrap text-[8px] tracking-[0.04em] text-[var(--faint)]">FROM COMPLAINT TO CLOSURE</p>
+        <aside data-collapsed={sidebarCollapsed} data-hovered={sidebarHovered} onMouseEnter={() => setSidebarHovered(true)} onMouseLeave={() => setSidebarHovered(false)} onFocusCapture={() => setSidebarHovered(true)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSidebarHovered(false); }} className="sidebar">
+          <div className="sidebar-brand">
+            <div className="sidebar-logo-frame">
+              <img src="/civictrack-logo.webp" alt="CivicTrack emblem — from complaint to closure" className="sidebar-logo" />
             </div>
-            <button type="button" className="btn btn-sm btn-icon !w-7 !min-h-7" onClick={toggleSidebar} aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!sidebarCollapsed}>
-              <Icon name={sidebarCollapsed ? "chevronRight" : "chevronLeft"} size={14} />
-            </button>
+            <div className="sidebar-wordmark hide-collapsed">
+              <p className="sidebar-wordmark-title">CIVIC<span>TRACK</span></p>
+              <p className="sidebar-wordmark-sub">From complaint to closure</p>
+            </div>
           </div>
 
           <nav aria-label="Workspace" className="space-y-1">
@@ -980,6 +978,13 @@ export default function Home() {
             <>
               <button type="button" aria-label="Close navigation overlay" onClick={() => setMobileNavOpen(false)} className="fixed inset-0 top-[68px] z-40 bg-black/60 lg:hidden" />
               <nav aria-label="All sections" className="glass menu-sheet enter lg:hidden">
+                <div className="sidebar-logo-frame">
+                  <img src="/civictrack-logo.webp" alt="CivicTrack emblem — from complaint to closure" className="sidebar-logo" />
+                </div>
+                <div className="sidebar-wordmark">
+                  <p className="sidebar-wordmark-title">CIVIC<span>TRACK</span></p>
+                  <p className="sidebar-wordmark-sub">From complaint to closure</p>
+                </div>
                 <div className="grid gap-1 sm:grid-cols-2">
                   {navigation.map((item) => (
                     <button key={item.label} type="button" className="nav-item" aria-current={activeNav === item.label ? "page" : undefined} onClick={() => navigate(item.label)}>
@@ -995,7 +1000,7 @@ export default function Home() {
             </>
           )}
 
-          <div id="content" className="mx-auto w-full max-w-[1400px] flex-1 p-4 md:p-8">
+          <div id="content" className="mx-auto w-full max-w-[1600px] flex-1 p-4 md:p-8">
             {errorBanner}
 
             {loading ? (
@@ -1035,7 +1040,7 @@ export default function Home() {
             )}
           </div>
 
-          <footer className="mx-auto w-full max-w-[1400px] px-4 pb-40 pt-4 md:px-8 lg:pb-20">
+          <footer className="mx-auto w-full max-w-[1600px] px-4 pb-40 pt-4 md:px-8 lg:pb-20">
             <div className="flex flex-col gap-3 border-t border-white/10 pt-5 md:flex-row md:items-center md:justify-between">
               <p className="meta"><strong className="tracking-[0.13em] text-[var(--white)]">CIVICTRACK</strong> · From complaint to closure · v0.1.0</p>
               <nav aria-label="Footer" className="flex flex-wrap gap-4">
